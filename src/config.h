@@ -48,7 +48,7 @@
 #endif
 
 // ==============================================================================
-// 2. Hardware Pin DOIT ESP32 DEVKIT V1 & VL53L0X
+// 2. Hardware Pin DOIT ESP32 DEVKIT V1 & VL53L0X/VL53L1X
 // ==============================================================================
 constexpr uint8_t PIN_I2C_SDA = 21;
 constexpr uint8_t PIN_I2C_SCL = 22;
