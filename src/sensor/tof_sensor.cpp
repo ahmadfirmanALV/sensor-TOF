@@ -125,10 +125,16 @@ static void addMeasurement(SensorState &state, uint16_t rangeMm, bool timedOut,
 }
 
 static bool startSensor(VL53L0X &sensor, uint8_t xshutPin, uint8_t address) {
+  // setAddress() performs an I2C write. If the driver remembers the assigned
+  // address from a previous run, move it back to the default while the sensor
+  // is still powered. XSHUT then resets the physical sensor to 0x29 as well.
+  if (sensor.getAddress() != I2C_ADDRESS_DEFAULT) {
+    sensor.setAddress(I2C_ADDRESS_DEFAULT);
+  }
+
   digitalWrite(xshutPin, LOW);
   delay(15);
 
-  sensor.setAddress(I2C_ADDRESS_DEFAULT);
   digitalWrite(xshutPin, HIGH);
   delay(15);
 
@@ -140,15 +146,17 @@ static bool startSensor(VL53L0X &sensor, uint8_t xshutPin, uint8_t address) {
 
   sensor.setAddress(address);
   if (sensor.last_status != 0) {
-    digitalWrite(xshutPin, LOW);
+    // Reset the driver's cached address before putting the sensor back into
+    // reset. setAddress() updates that cache even if the write did not ACK.
     sensor.setAddress(I2C_ADDRESS_DEFAULT);
+    digitalWrite(xshutPin, LOW);
     return false;
   }
 
   sensor.setTimeout(SENSOR_TIMEOUT_MS);
   if (!sensor.setMeasurementTimingBudget(MEASUREMENT_BUDGET_US)) {
-    digitalWrite(xshutPin, LOW);
     sensor.setAddress(I2C_ADDRESS_DEFAULT);
+    digitalWrite(xshutPin, LOW);
     return false;
   }
   return true;

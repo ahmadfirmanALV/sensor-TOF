@@ -65,7 +65,7 @@ Watchdog Timer (`src/wdt/`) melindungi sistem dari potensi hang atau kebuntuan:
 ## Kompartemen WiFiManager
 
 - **Access Point Otomatis**: Jika Wi-Fi belum terkonfigurasi, perangkat mengaktifkan AP:
-  - **SSID**: `ESP32-RoomCounter-AP` (Password: `12345678`)
+  - **SSID**: `ESP32-RoomCounter-AP` (tanpa password)
   - **IP Portal**: `192.168.4.1`
 - **Konfigurasi Web**: Menyediakan kolom input untuk SSID, Password Wi-Fi, serta **ThingSpeak Channel ID** dan **Write API Key**.
 - **Portal dan pembacaan sensor**: WiFiManager berjalan dari `ThingSpeakTask` setelah task sensor dan okupansi aktif. Portal dapat menunggu sampai 120 detik, tetapi pembacaan sensor tetap berjalan.
