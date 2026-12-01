@@ -1,4 +1,4 @@
-# Penghitung Okupansi Ruang: DOIT ESP32 + 2x VL53L0X/VL53L1X (Arsitektur Modular FreeRTOS)
+# Penghitung Okupansi Ruang: DOIT ESP32 + 2x VL53L1X (Arsitektur Modular FreeRTOS)
 
 Firmware PlatformIO berbasis ESP32 menggunakan framework Arduino dan FreeRTOS Dual-Core. Orang dihitung saat melewati pintu: sensor A di sisi luar, sensor B di sisi dalam. Urutan A ke B menambah hitungan; urutan B ke A menguranginya. Hitungan disimpan secara persisten di NVS (Non-Volatile Storage) ESP32 dan dipulihkan secara otomatis setelah reboot.
 
@@ -21,7 +21,7 @@ SENSOR TOF/
     │   ├── occupancy_service.h  # Header layanan okupansi & state machine
     │   └── occupancy_service.cpp# Implementasi deteksi arah, hitungan, & NVS
     ├── sensor/
-    │   ├── tof_sensor.h         # Header sensor VL53L0X/VL53L1X
+    │   ├── tof_sensor.h         # Header sensor VL53L1X
     │   └── tof_sensor.cpp       # Implementasi I2C, XSHUT, filter median, & ToF task
     ├── serial/
     │   ├── serial_service.h     # Header layanan perintah Serial

@@ -2,7 +2,6 @@
 #include "config.h"
 #include "wdt/wdt_service.h"
 #include <Wire.h>
-#include <VL53L0X.h>
 #include <VL53L1X.h>
 
 struct SensorState {
@@ -19,128 +18,8 @@ struct SensorState {
   uint32_t retryAt = 0;
 };
 
-enum class ToFModel : uint8_t { Unknown, VL53L0, VL53L1 };
-enum class ReadResult : uint8_t { Valid, NoTarget, Invalid, Failure };
-
-class ToFSensor {
-public:
-  void setTimeout(uint16_t timeoutMs) {
-    sensorL0.setTimeout(timeoutMs);
-    sensorL1.setTimeout(timeoutMs);
-  }
-
-  uint8_t getAddress() {
-    return model == ToFModel::VL53L1 ? sensorL1.getAddress()
-                                     : sensorL0.getAddress();
-  }
-
-  void setAddress(uint8_t address) {
-    if (model == ToFModel::VL53L1) {
-      sensorL1.setAddress(address);
-    } else {
-      sensorL0.setAddress(address);
-    }
-  }
-
-  bool init(const char *label) {
-    if (model == ToFModel::VL53L0) {
-      return sensorL0.init();
-    }
-    if (model == ToFModel::VL53L1) {
-      return sensorL1.init();
-    }
-
-    // Coba identifikasi lewat driver: keduanya memeriksa ID chip sebelum
-    // menginisialisasi konfigurasi pengukurannya.
-    logLine("[ToF %s] mencoba driver VL53L0X...", label);
-    if (sensorL0.init()) {
-      model = ToFModel::VL53L0;
-      return true;
-    }
-    logLine("[ToF %s] driver VL53L0X gagal (I2C status=%u); lanjut VL53L1X",
-            label, static_cast<unsigned int>(sensorL0.last_status));
-
-    logLine("[ToF %s] mencoba driver VL53L1X...", label);
-    if (sensorL1.init()) {
-      model = ToFModel::VL53L1;
-      return true;
-    }
-    logLine("[ToF %s] driver VL53L1X gagal (I2C status=%u)", label,
-            static_cast<unsigned int>(sensorL1.last_status));
-    return false;
-  }
-
-  bool configure(uint32_t budgetUs) {
-    if (model == ToFModel::VL53L0) {
-      return sensorL0.setMeasurementTimingBudget(budgetUs) &&
-             sensorL0.last_status == 0;
-    }
-    if (model == ToFModel::VL53L1) {
-      return sensorL1.setDistanceMode(VL53L1X::Short) &&
-             sensorL1.setMeasurementTimingBudget(budgetUs) &&
-             sensorL1.last_status == 0;
-    }
-    return false;
-  }
-
-  uint8_t lastStatus() const {
-    return model == ToFModel::VL53L1 ? sensorL1.last_status
-                                     : sensorL0.last_status;
-  }
-
-  const char *modelName() const {
-    if (model == ToFModel::VL53L0) {
-      return "VL53L0X";
-    }
-    if (model == ToFModel::VL53L1) {
-      return "VL53L1X";
-    }
-    return "VL53L0/1X?";
-  }
-
-  ReadResult readSingle(uint16_t &rangeMm) {
-    if (model == ToFModel::VL53L0) {
-      rangeMm = sensorL0.readRangeSingleMillimeters();
-      return (sensorL0.timeoutOccurred() || sensorL0.last_status != 0 ||
-              rangeMm == UINT16_MAX)
-                 ? ReadResult::Failure
-                 : ReadResult::Valid;
-    }
-
-    if (model == ToFModel::VL53L1) {
-      rangeMm = sensorL1.readRangeSingleMillimeters();
-      if (sensorL1.timeoutOccurred() || sensorL1.last_status != 0 ||
-          rangeMm == UINT16_MAX) {
-        return ReadResult::Failure;
-      }
-
-      switch (sensorL1.ranging_data.range_status) {
-      case VL53L1X::RangeValid:
-      case VL53L1X::RangeValidMinRangeClipped:
-      case VL53L1X::RangeValidNoWrapCheckFail:
-        return ReadResult::Valid;
-      case VL53L1X::OutOfBoundsFail:
-      case VL53L1X::SignalFail:
-        return ReadResult::NoTarget;
-      case VL53L1X::HardwareFail:
-        return ReadResult::Failure;
-      default:
-        return ReadResult::Invalid;
-      }
-    }
-
-    rangeMm = UINT16_MAX;
-    return ReadResult::Failure;
-  }
-
-private:
-  VL53L0X sensorL0;
-  VL53L1X sensorL1;
-  ToFModel model = ToFModel::Unknown;
-};
-
-static ToFSensor sensorA;
-static ToFSensor sensorB;
+static VL53L1X sensorA;
+static VL53L1X sensorB;
 static SensorState stateA;
 static SensorState stateB;
 static bool i2cBusReady = false;
@@ -246,8 +125,7 @@ static void addMeasurement(SensorState &state, uint16_t rangeMm, bool timedOut,
   }
 }
 
-static bool startSensor(ToFSensor &sensor, uint8_t xshutPin, uint8_t address,
-                        const char *label) {
+static bool startSensor(VL53L1X &sensor, uint8_t xshutPin, uint8_t address) {
   // setAddress() performs an I2C write. If the driver remembers the assigned
   // address from a previous run, move it back to the default while the sensor
   // is still powered. XSHUT then resets the physical sensor to 0x29 as well.
@@ -261,32 +139,23 @@ static bool startSensor(ToFSensor &sensor, uint8_t xshutPin, uint8_t address,
   digitalWrite(xshutPin, HIGH);
   delay(15);
 
-  Wire.beginTransmission(I2C_ADDRESS_DEFAULT);
-  const uint8_t pingStatus = Wire.endTransmission();
-  if (pingStatus != 0) {
-    logLine("[I2C %s] tidak ada ACK di 0x%02X (Wire status=%u)", label,
-            static_cast<unsigned int>(I2C_ADDRESS_DEFAULT),
-            static_cast<unsigned int>(pingStatus));
-    digitalWrite(xshutPin, LOW);
-    return false;
-  }
-  logLine("[I2C %s] perangkat menjawab di 0x%02X", label,
-          static_cast<unsigned int>(I2C_ADDRESS_DEFAULT));
-
   sensor.setTimeout(SENSOR_TIMEOUT_MS);
-  if (!sensor.init(label)) {
+  if (!sensor.init()) {
     digitalWrite(xshutPin, LOW);
     return false;
   }
 
-  if (!sensor.configure(MEASUREMENT_BUDGET_US)) {
+  // Mode pendek mengurangi pengaruh cahaya sekitar pada jarak lintasan pintu.
+  if (!sensor.setDistanceMode(VL53L1X::Short) || sensor.last_status != 0 ||
+      !sensor.setMeasurementTimingBudget(MEASUREMENT_BUDGET_US) ||
+      sensor.last_status != 0) {
     sensor.setAddress(I2C_ADDRESS_DEFAULT);
     digitalWrite(xshutPin, LOW);
     return false;
   }
 
   sensor.setAddress(address);
-  if (sensor.lastStatus() != 0) {
+  if (sensor.last_status != 0) {
     // Reset the driver's cached address before putting the sensor back into
     // reset. setAddress() updates that cache even if the write did not ACK.
     sensor.setAddress(I2C_ADDRESS_DEFAULT);
@@ -297,7 +166,7 @@ static bool startSensor(ToFSensor &sensor, uint8_t xshutPin, uint8_t address,
   return true;
 }
 
-static void recoverSensor(ToFSensor &sensor, SensorState &state, uint8_t xshutPin,
+static void recoverSensor(VL53L1X &sensor, SensorState &state, uint8_t xshutPin,
                           uint8_t address, const char *label, uint32_t now) {
   if (state.online || !timeReached(now, state.retryAt)) {
     return;
@@ -310,13 +179,13 @@ static void recoverSensor(ToFSensor &sensor, SensorState &state, uint8_t xshutPi
   }
 
   logLine("[ToF %s] mencoba inisialisasi...", label);
-  if (startSensor(sensor, xshutPin, address, label)) {
+  if (startSensor(sensor, xshutPin, address)) {
     state.online = true;
     state.timeoutCount = 0;
     state.lastRangeMm = 0;
     state.lastRangeWasTimeout = false;
     resetFilter(state);
-    logLine("[ToF %s] siap (%s), alamat I2C 0x%02X", label, sensor.modelName(),
+    logLine("[ToF %s] siap (VL53L1X), alamat I2C 0x%02X", label,
             static_cast<unsigned int>(address));
   } else {
     state.online = false;
@@ -325,26 +194,30 @@ static void recoverSensor(ToFSensor &sensor, SensorState &state, uint8_t xshutPi
   }
 }
 
-static void readOneSensor(ToFSensor &sensor, SensorState &state,
+static void readOneSensor(VL53L1X &sensor, SensorState &state,
                           uint16_t triggerMm, uint16_t releaseMm) {
   if (!state.online) {
     state.lastRangeWasTimeout = true;
     return;
   }
 
-  uint16_t rangeMm = UINT16_MAX;
-  const ReadResult result = sensor.readSingle(rangeMm);
-  if (result == ReadResult::Failure) {
+  const uint16_t rangeMm = sensor.readRangeSingleMillimeters();
+  const VL53L1X::RangeStatus rangeStatus = sensor.ranging_data.range_status;
+  if (sensor.timeoutOccurred() || sensor.last_status != 0 ||
+      rangeMm == UINT16_MAX || rangeStatus == VL53L1X::HardwareFail) {
     addMeasurement(state, rangeMm, true, triggerMm, releaseMm);
     return;
   }
 
-  if (result == ReadResult::NoTarget) {
+  if (rangeStatus == VL53L1X::OutOfBoundsFail ||
+      rangeStatus == VL53L1X::SignalFail) {
     addMeasurement(state, UINT16_MAX, false, triggerMm, releaseMm);
     return;
   }
 
-  if (result == ReadResult::Invalid) {
+  if (rangeStatus != VL53L1X::RangeValid &&
+      rangeStatus != VL53L1X::RangeValidMinRangeClipped &&
+      rangeStatus != VL53L1X::RangeValidNoWrapCheckFail) {
     // Sampel optik yang tidak pasti tidak mengubah status okupansi.
     state.lastRangeMm = rangeMm;
     state.lastRangeWasTimeout = false;
