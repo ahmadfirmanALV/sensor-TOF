@@ -42,7 +42,7 @@ public:
     }
   }
 
-  bool init() {
+  bool init(const char *label) {
     if (model == ToFModel::VL53L0) {
       return sensorL0.init();
     }
@@ -52,14 +52,21 @@ public:
 
     // Coba identifikasi lewat driver: keduanya memeriksa ID chip sebelum
     // menginisialisasi konfigurasi pengukurannya.
+    logLine("[ToF %s] mencoba driver VL53L0X...", label);
     if (sensorL0.init()) {
       model = ToFModel::VL53L0;
       return true;
     }
+    logLine("[ToF %s] driver VL53L0X gagal (I2C status=%u); lanjut VL53L1X",
+            label, static_cast<unsigned int>(sensorL0.last_status));
+
+    logLine("[ToF %s] mencoba driver VL53L1X...", label);
     if (sensorL1.init()) {
       model = ToFModel::VL53L1;
       return true;
     }
+    logLine("[ToF %s] driver VL53L1X gagal (I2C status=%u)", label,
+            static_cast<unsigned int>(sensorL1.last_status));
     return false;
   }
 
@@ -136,6 +143,7 @@ static ToFSensor sensorA;
 static ToFSensor sensorB;
 static SensorState stateA;
 static SensorState stateB;
+static bool i2cBusReady = false;
 
 static bool timeReached(uint32_t now, uint32_t target) {
   return static_cast<int32_t>(now - target) >= 0;
@@ -238,7 +246,8 @@ static void addMeasurement(SensorState &state, uint16_t rangeMm, bool timedOut,
   }
 }
 
-static bool startSensor(ToFSensor &sensor, uint8_t xshutPin, uint8_t address) {
+static bool startSensor(ToFSensor &sensor, uint8_t xshutPin, uint8_t address,
+                        const char *label) {
   // setAddress() performs an I2C write. If the driver remembers the assigned
   // address from a previous run, move it back to the default while the sensor
   // is still powered. XSHUT then resets the physical sensor to 0x29 as well.
@@ -252,8 +261,20 @@ static bool startSensor(ToFSensor &sensor, uint8_t xshutPin, uint8_t address) {
   digitalWrite(xshutPin, HIGH);
   delay(15);
 
+  Wire.beginTransmission(I2C_ADDRESS_DEFAULT);
+  const uint8_t pingStatus = Wire.endTransmission();
+  if (pingStatus != 0) {
+    logLine("[I2C %s] tidak ada ACK di 0x%02X (Wire status=%u)", label,
+            static_cast<unsigned int>(I2C_ADDRESS_DEFAULT),
+            static_cast<unsigned int>(pingStatus));
+    digitalWrite(xshutPin, LOW);
+    return false;
+  }
+  logLine("[I2C %s] perangkat menjawab di 0x%02X", label,
+          static_cast<unsigned int>(I2C_ADDRESS_DEFAULT));
+
   sensor.setTimeout(SENSOR_TIMEOUT_MS);
-  if (!sensor.init()) {
+  if (!sensor.init(label)) {
     digitalWrite(xshutPin, LOW);
     return false;
   }
@@ -282,8 +303,14 @@ static void recoverSensor(ToFSensor &sensor, SensorState &state, uint8_t xshutPi
     return;
   }
 
+  if (!i2cBusReady) {
+    state.retryAt = now + SENSOR_RETRY_MS;
+    logLine("[ToF %s] dilewati: Wire.begin gagal", label);
+    return;
+  }
+
   logLine("[ToF %s] mencoba inisialisasi...", label);
-  if (startSensor(sensor, xshutPin, address)) {
+  if (startSensor(sensor, xshutPin, address, label)) {
     state.online = true;
     state.timeoutCount = 0;
     state.lastRangeMm = 0;
@@ -333,10 +360,11 @@ void initToFSensors() {
   pinMode(PIN_XSHUT_B, OUTPUT);
   digitalWrite(PIN_XSHUT_A, LOW);
   digitalWrite(PIN_XSHUT_B, LOW);
-  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 100000);
+  i2cBusReady = Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 100000);
   Wire.setTimeOut(50); // Timeout hardware I2C 50ms untuk mencegah bus hang 24/7
-  logLine("I2C: SDA GPIO%d, SCL GPIO%d | XSHUT A GPIO%d, B GPIO%d",
-          PIN_I2C_SDA, PIN_I2C_SCL, PIN_XSHUT_A, PIN_XSHUT_B);
+  logLine("I2C: Wire.begin=%s | SDA GPIO%d, SCL GPIO%d | XSHUT A GPIO%d, B GPIO%d",
+          i2cBusReady ? "OK" : "GAGAL", PIN_I2C_SDA, PIN_I2C_SCL,
+          PIN_XSHUT_A, PIN_XSHUT_B);
 }
 
 void tofReadTask(void *parameter) {
