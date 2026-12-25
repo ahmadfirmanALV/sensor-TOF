@@ -62,10 +62,19 @@ constexpr uint8_t I2C_ADDRESS_B = 0x31;
 // ==============================================================================
 // 3. Ambang Batas Sensor & Konstanta Sistem
 // ==============================================================================
+// Default fallback jika belum pernah dikalibrasi dengan perintah S
 constexpr uint16_t SENSOR_A_TRIGGER_MM = 900;
 constexpr uint16_t SENSOR_A_RELEASE_MM = 1050;
 constexpr uint16_t SENSOR_B_TRIGGER_MM = 900;
 constexpr uint16_t SENSOR_B_RELEASE_MM = 1050;
+
+// Konstanta Kalibrasi Jarak Awal (Baseline / Lebar Pintu)
+constexpr uint16_t MIN_BASELINE_MM = 200;
+constexpr uint16_t MAX_BASELINE_MM = 4000;
+constexpr uint16_t MIN_TRIGGER_MARGIN_MM = 100;
+constexpr uint16_t MAX_TRIGGER_MARGIN_MM = 250;
+constexpr uint16_t MIN_RELEASE_MARGIN_MM = 50;
+constexpr uint16_t MAX_RELEASE_MARGIN_MM = 120;
 
 constexpr uint16_t SENSOR_TIMEOUT_MS = 100;
 constexpr uint32_t MEASUREMENT_BUDGET_US = 33000;
@@ -84,11 +93,19 @@ constexpr uint32_t WDT_TIMEOUT_SECONDS = 20;
 // ==============================================================================
 // 4. Struktur Data & Enumerasi Bersama
 // ==============================================================================
-enum class Command : uint8_t {
+enum class CommandType : uint8_t {
   ResetCount,
+  SetInitialLengthAuto,
+  SetInitialLengthManual,
   ShowStatus,
   StartWifiPortal,
   SyncThingSpeak,
+};
+
+struct Command {
+  CommandType type;
+  uint16_t paramA = 0;
+  uint16_t paramB = 0;
 };
 
 enum class CrossingState : uint8_t {

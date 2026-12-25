@@ -3,6 +3,7 @@
 #include "wdt/wdt_service.h"
 #include <Wire.h>
 #include <VL53L1X.h>
+#include <Preferences.h>
 
 struct SensorState {
   uint16_t samples[3] = {0, 0, 0};
@@ -23,6 +24,134 @@ static VL53L1X sensorB;
 static SensorState stateA;
 static SensorState stateB;
 static bool i2cBusReady = false;
+static Preferences tofPrefs;
+static portMUX_TYPE thresholdMux = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool pendingFilterReset = false;
+
+static ToFThresholdConfig thresholdConfig = {
+    0,
+    SENSOR_A_TRIGGER_MM,
+    SENSOR_A_RELEASE_MM,
+    0,
+    SENSOR_B_TRIGGER_MM,
+    SENSOR_B_RELEASE_MM,
+    false,
+};
+
+static bool isValidBaseline(uint16_t baselineMm) {
+  return baselineMm >= MIN_BASELINE_MM && baselineMm <= MAX_BASELINE_MM;
+}
+
+static void computeThresholds(uint16_t baselineMm, uint16_t &triggerMm,
+                              uint16_t &releaseMm) {
+  uint16_t triggerMargin = baselineMm / 4;
+  if (triggerMargin < MIN_TRIGGER_MARGIN_MM) {
+    triggerMargin = MIN_TRIGGER_MARGIN_MM;
+  } else if (triggerMargin > MAX_TRIGGER_MARGIN_MM) {
+    triggerMargin = MAX_TRIGGER_MARGIN_MM;
+  }
+
+  uint16_t releaseMargin = baselineMm / 8;
+  if (releaseMargin < MIN_RELEASE_MARGIN_MM) {
+    releaseMargin = MIN_RELEASE_MARGIN_MM;
+  } else if (releaseMargin > MAX_RELEASE_MARGIN_MM) {
+    releaseMargin = MAX_RELEASE_MARGIN_MM;
+  }
+
+  triggerMm = (baselineMm > triggerMargin) ? (baselineMm - triggerMargin) : 0;
+  releaseMm = (baselineMm > releaseMargin) ? (baselineMm - releaseMargin) : 0;
+}
+
+static void applyBaselineInternal(uint16_t baselineAMm, uint16_t baselineBMm,
+                                  bool saveToNvs) {
+  uint16_t trigA = SENSOR_A_TRIGGER_MM;
+  uint16_t relA = SENSOR_A_RELEASE_MM;
+  uint16_t trigB = SENSOR_B_TRIGGER_MM;
+  uint16_t relB = SENSOR_B_RELEASE_MM;
+
+  computeThresholds(baselineAMm, trigA, relA);
+  computeThresholds(baselineBMm, trigB, relB);
+
+  portENTER_CRITICAL(&thresholdMux);
+  thresholdConfig.baselineA = baselineAMm;
+  thresholdConfig.triggerA = trigA;
+  thresholdConfig.releaseA = relA;
+  thresholdConfig.baselineB = baselineBMm;
+  thresholdConfig.triggerB = trigB;
+  thresholdConfig.releaseB = relB;
+  thresholdConfig.calibrated = true;
+  pendingFilterReset = true;
+  portEXIT_CRITICAL(&thresholdMux);
+
+  if (saveToNvs) {
+    tofPrefs.putUShort("baseA", baselineAMm);
+    tofPrefs.putUShort("baseB", baselineBMm);
+  }
+}
+
+static void loadToFCalibration() {
+  if (!tofPrefs.begin("tofcfg", false)) {
+    logLine("[ToF NVS] Gagal membuka namespace 'tofcfg'; gunakan default.");
+    return;
+  }
+
+  const uint16_t savedA = tofPrefs.getUShort("baseA", 0);
+  const uint16_t savedB = tofPrefs.getUShort("baseB", 0);
+
+  if (isValidBaseline(savedA) && isValidBaseline(savedB)) {
+    applyBaselineInternal(savedA, savedB, false);
+    const ToFThresholdConfig cfg = getToFThresholdConfig();
+    logLine("[ToF NVS] Kalibrasi dipulihkan | A: base=%umm (trig<=%u, rel>=%u) | B: base=%umm (trig<=%u, rel>=%u)",
+            static_cast<unsigned int>(cfg.baselineA),
+            static_cast<unsigned int>(cfg.triggerA),
+            static_cast<unsigned int>(cfg.releaseA),
+            static_cast<unsigned int>(cfg.baselineB),
+            static_cast<unsigned int>(cfg.triggerB),
+            static_cast<unsigned int>(cfg.releaseB));
+  } else {
+    logLine("[ToF NVS] Belum dikalibrasi; gunakan default A/B trig<=%umm, rel>=%umm (ketik S untuk kalibrasi)",
+            static_cast<unsigned int>(SENSOR_A_TRIGGER_MM),
+            static_cast<unsigned int>(SENSOR_A_RELEASE_MM));
+  }
+}
+
+bool setToFInitialLength(uint16_t baselineAMm, uint16_t baselineBMm) {
+  if (!isValidBaseline(baselineAMm) || !isValidBaseline(baselineBMm)) {
+    logLine("[KALIBRASI] Gagal: jarak awal harus di antara %u-%u mm (A=%u, B=%u)",
+            static_cast<unsigned int>(MIN_BASELINE_MM),
+            static_cast<unsigned int>(MAX_BASELINE_MM),
+            static_cast<unsigned int>(baselineAMm),
+            static_cast<unsigned int>(baselineBMm));
+    return false;
+  }
+
+  applyBaselineInternal(baselineAMm, baselineBMm, true);
+  const ToFThresholdConfig cfg = getToFThresholdConfig();
+  logLine("[KALIBRASI] Berhasil disimpan ke NVS!");
+  logLine("  Sensor A: Baseline=%umm | Trigger<=%umm | Release>=%umm",
+          static_cast<unsigned int>(cfg.baselineA),
+          static_cast<unsigned int>(cfg.triggerA),
+          static_cast<unsigned int>(cfg.releaseA));
+  logLine("  Sensor B: Baseline=%umm | Trigger<=%umm | Release>=%umm",
+          static_cast<unsigned int>(cfg.baselineB),
+          static_cast<unsigned int>(cfg.triggerB),
+          static_cast<unsigned int>(cfg.releaseB));
+  return true;
+}
+
+void resetToFCalibrationFilter() {
+  portENTER_CRITICAL(&thresholdMux);
+  pendingFilterReset = true;
+  portEXIT_CRITICAL(&thresholdMux);
+}
+
+ToFThresholdConfig getToFThresholdConfig() {
+  ToFThresholdConfig copy;
+  portENTER_CRITICAL(&thresholdMux);
+  copy = thresholdConfig;
+  portEXIT_CRITICAL(&thresholdMux);
+  return copy;
+}
 
 static bool timeReached(uint32_t now, uint32_t target) {
   return static_cast<int32_t>(now - target) >= 0;
@@ -238,6 +367,7 @@ void initToFSensors() {
   logLine("I2C: Wire.begin=%s | SDA GPIO%d, SCL GPIO%d | XSHUT A GPIO%d, B GPIO%d",
           i2cBusReady ? "OK" : "GAGAL", PIN_I2C_SDA, PIN_I2C_SCL,
           PIN_XSHUT_A, PIN_XSHUT_B);
+  loadToFCalibration();
 }
 
 void tofReadTask(void *parameter) {
@@ -250,14 +380,29 @@ void tofReadTask(void *parameter) {
   for (;;) {
     wdtFeed();
 
+    bool doResetFilter = false;
+    ToFThresholdConfig cfg;
+    portENTER_CRITICAL(&thresholdMux);
+    cfg = thresholdConfig;
+    if (pendingFilterReset) {
+      doResetFilter = true;
+      pendingFilterReset = false;
+    }
+    portEXIT_CRITICAL(&thresholdMux);
+
+    if (doResetFilter) {
+      resetFilter(stateA);
+      resetFilter(stateB);
+    }
+
     uint32_t now = millis();
     recoverSensor(sensorA, stateA, PIN_XSHUT_A, I2C_ADDRESS_A, "A", now);
     recoverSensor(sensorB, stateB, PIN_XSHUT_B, I2C_ADDRESS_B, "B", now);
 
     wdtFeed();
 
-    readOneSensor(sensorA, stateA, SENSOR_A_TRIGGER_MM, SENSOR_A_RELEASE_MM);
-    readOneSensor(sensorB, stateB, SENSOR_B_TRIGGER_MM, SENSOR_B_RELEASE_MM);
+    readOneSensor(sensorA, stateA, cfg.triggerA, cfg.releaseA);
+    readOneSensor(sensorB, stateB, cfg.triggerB, cfg.releaseB);
 
     wdtFeed();
 

@@ -1,5 +1,6 @@
 #include "occupancy/occupancy_service.h"
 #include "config.h"
+#include "sensor/tof_sensor.h"
 #include "wdt/wdt_service.h"
 #include "wifi/wifi_service.h"
 #include "thingspeak/thingspeak_service.h"
@@ -200,32 +201,84 @@ void printSystemStatus(const SensorSnapshot *snapshot) {
   unsigned long tsChan = getActiveThingSpeakChannel();
   int tsCode = getLastThingSpeakHttpCode();
 
-  logLine("[STATUS] Di Dalam=%u (Masuk=%u, Keluar=%u, %s) | A=%s | B=%s | State=%s | WiFi=%s (%s) | TS=%lu (HTTP %d) | WDT=%us",
-          static_cast<unsigned int>(occupancyCount),
-          static_cast<unsigned int>(totalEntry),
-          static_cast<unsigned int>(totalExit),
-          occupancyCount > 0 ? "TERISI" : "KOSONG",
-          rangeA, rangeB,
-          crossingStateName(),
-          wifiStatus, ipStr.c_str(),
-          tsChan, tsCode,
-          static_cast<unsigned int>(WDT_TIMEOUT_SECONDS));
+  const ToFThresholdConfig cfg = getToFThresholdConfig();
+  if (cfg.calibrated) {
+    logLine("[STATUS] Di Dalam=%u (Masuk=%u, Keluar=%u, %s) | A=%s (base=%u,<=%u,>=%u) | B=%s (base=%u,<=%u,>=%u) | State=%s | WiFi=%s (%s) | TS=%lu (HTTP %d) | WDT=%us",
+            static_cast<unsigned int>(occupancyCount),
+            static_cast<unsigned int>(totalEntry),
+            static_cast<unsigned int>(totalExit),
+            occupancyCount > 0 ? "TERISI" : "KOSONG",
+            rangeA,
+            static_cast<unsigned int>(cfg.baselineA),
+            static_cast<unsigned int>(cfg.triggerA),
+            static_cast<unsigned int>(cfg.releaseA),
+            rangeB,
+            static_cast<unsigned int>(cfg.baselineB),
+            static_cast<unsigned int>(cfg.triggerB),
+            static_cast<unsigned int>(cfg.releaseB),
+            crossingStateName(),
+            wifiStatus, ipStr.c_str(),
+            tsChan, tsCode,
+            static_cast<unsigned int>(WDT_TIMEOUT_SECONDS));
+  } else {
+    logLine("[STATUS] Di Dalam=%u (Masuk=%u, Keluar=%u, %s) | A=%s (default<=%u) | B=%s (default<=%u) | State=%s | WiFi=%s (%s) | TS=%lu (HTTP %d) | WDT=%us",
+            static_cast<unsigned int>(occupancyCount),
+            static_cast<unsigned int>(totalEntry),
+            static_cast<unsigned int>(totalExit),
+            occupancyCount > 0 ? "TERISI" : "KOSONG",
+            rangeA,
+            static_cast<unsigned int>(cfg.triggerA),
+            rangeB,
+            static_cast<unsigned int>(cfg.triggerB),
+            crossingStateName(),
+            wifiStatus, ipStr.c_str(),
+            tsChan, tsCode,
+            static_cast<unsigned int>(WDT_TIMEOUT_SECONDS));
+  }
 }
 
 static void processCommand(Command command, const SensorSnapshot *latestSnapshot) {
-  if (command == Command::ResetCount) {
+  if (command.type == CommandType::ResetCount) {
     occupancyCount = 0;
     saveCounts();
     resetCrossingTracker(latestSnapshot != nullptr && latestSnapshot->activeA,
                          latestSnapshot != nullptr && latestSnapshot->activeB);
     logOccupancy("RESET OKUPANSI");
     syncCloudPending();
-  } else if (command == Command::ShowStatus) {
+  } else if (command.type == CommandType::SetInitialLengthAuto) {
+    if (latestSnapshot == nullptr) {
+      logLine("[KALIBRASI] Gagal: belum ada data pembacaan sensor. Tunggu beberapa saat.");
+      return;
+    }
+    if (!latestSnapshot->onlineA || !latestSnapshot->onlineB ||
+        latestSnapshot->timeoutA || latestSnapshot->timeoutB) {
+      logLine("[KALIBRASI] Gagal: Sensor A/B belum online atau timeout. Pastikan keduanya aktif.");
+      return;
+    }
+    if (latestSnapshot->filteredA < MIN_BASELINE_MM ||
+        latestSnapshot->filteredA > MAX_BASELINE_MM ||
+        latestSnapshot->filteredB < MIN_BASELINE_MM ||
+        latestSnapshot->filteredB > MAX_BASELINE_MM) {
+      logLine("[KALIBRASI] Gagal: pembacaan di luar rentang %u-%u mm (A=%u, B=%u). Gunakan manual: S <mm> atau S <mmA> <mmB>",
+              static_cast<unsigned int>(MIN_BASELINE_MM),
+              static_cast<unsigned int>(MAX_BASELINE_MM),
+              static_cast<unsigned int>(latestSnapshot->filteredA),
+              static_cast<unsigned int>(latestSnapshot->filteredB));
+      return;
+    }
+    if (setToFInitialLength(latestSnapshot->filteredA, latestSnapshot->filteredB)) {
+      resetCrossingTracker(false, false);
+    }
+  } else if (command.type == CommandType::SetInitialLengthManual) {
+    if (setToFInitialLength(command.paramA, command.paramB)) {
+      resetCrossingTracker(false, false);
+    }
+  } else if (command.type == CommandType::ShowStatus) {
     printSystemStatus(latestSnapshot);
-  } else if (command == Command::StartWifiPortal) {
+  } else if (command.type == CommandType::StartWifiPortal) {
     requestWifiPortal = true;
     logLine("[SISTEM] Permintaan aktivasi Captive Portal WiFiManager diterima");
-  } else if (command == Command::SyncThingSpeak) {
+  } else if (command.type == CommandType::SyncThingSpeak) {
     syncCloudPending();
     logLine("[SISTEM] Permintaan sinkronisasi manual ThingSpeak dijadwalkan");
   }
